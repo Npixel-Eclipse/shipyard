@@ -104,7 +104,7 @@ impl World {
             Step::System(index) => {
                 if !self.should_run(batches, system_names, index, run_if_index)? {
                     #[cfg(feature = "tracing")]
-                    tracing::info!(parent: parent_span, system = ?system_names[index], "skipped system");
+                    tracing::trace!(parent: parent_span, system = ?system_names[index], "skipped system");
 
                     return Ok(());
                 }
