@@ -2,6 +2,50 @@ use crate::error;
 use crate::scheduler::{Batches, Label, RegroupStep, Step};
 use crate::world::World;
 use alloc::boxed::Box;
+#[cfg(feature = "parallel")]
+use alloc::collections::VecDeque;
+#[cfg(feature = "parallel")]
+use core::{
+    cell::Cell,
+    sync::atomic::{
+        AtomicU32, AtomicUsize,
+        Ordering::{Acquire, Relaxed, Release},
+    },
+};
+#[cfg(feature = "parallel")]
+use std::{sync::Mutex, time::Instant};
+
+#[cfg(feature = "parallel")]
+std::thread_local! {
+    /// How many systems this thread is currently inside of.
+    static DEPTH: Cell<u32> = const { Cell::new(0) };
+}
+
+#[cfg(feature = "parallel")]
+struct DepthGuard;
+#[cfg(feature = "parallel")]
+impl DepthGuard {
+    fn enter() -> Self {
+        DEPTH.with(|depth| depth.set(depth.get() + 1));
+        DepthGuard
+    }
+}
+#[cfg(feature = "parallel")]
+impl Drop for DepthGuard {
+    fn drop(&mut self) {
+        DEPTH.with(|depth| depth.set(depth.get() - 1));
+    }
+}
+
+/// Counts a step as finished even when it panics, so the calling thread stops waiting.
+#[cfg(feature = "parallel")]
+struct DoneGuard<'a>(&'a AtomicUsize);
+#[cfg(feature = "parallel")]
+impl Drop for DoneGuard<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Release);
+    }
+}
 
 impl World {
     /// Runs the batches in order, the steps of a batch in parallel.
@@ -40,44 +84,98 @@ impl World {
             }
         };
 
+        let costs = batches
+            .costs
+            .get_or_init(|| systems.iter().map(|_| AtomicU32::new(0)).collect());
+        let cost = |step| match step {
+            Step::System(index) => costs.get(index),
+            Step::Regroup(_) => None,
+        };
+        let run_timed = |step, run_if| {
+            let started = Instant::now();
+            let _depth = DepthGuard::enter();
+            let result = run_step(step, run_if);
+            if let Some(cost) = cost(step) {
+                // In 1/16 µs, following recent runs slowly.
+                let now = (started.elapsed().as_nanos() / 62).min(1 << 24) as u32;
+                cost.store((cost.load(Relaxed) * 7 + now) / 8, Relaxed);
+            }
+            result
+        };
+
         for (batch, batch_run_if) in batches.parallel.iter().zip(&batches.parallel_run_if) {
-            // The calling thread runs the batch's calling-thread step,
-            // or its first step when it doesn't have one. The workers run the rest.
-            let (single, rest, rest_run_if) = match (batch.0, batch.1.split_first()) {
-                (Some(step), _) => (Some((step, batch_run_if.0)), &*batch.1, &*batch_run_if.1),
-                (None, Some((&step, rest))) => {
-                    (Some((step, batch_run_if.1[0])), rest, &batch_run_if.1[1..])
+            let bound = batch.0.map(|step| (step, batch_run_if.0));
+
+            // Without a parallel job we don't need a scope: entering one has a cost and,
+            // on wasm, waiting on it causes a "condvar wait not supported" error.
+            match (bound, &*batch.1) {
+                (Some((step, run_if)), []) => {
+                    run_timed(step, run_if)?;
+                    continue;
                 }
-                (None, None) => (None, &[][..], &[][..]),
-            };
-            let run_single = || single.map_or(Ok(()), |(step, run_if)| run_step(step, run_if));
-
-            if rest.is_empty() {
-                // Without a parallel job we don't need a scope: entering one has a cost and,
-                // on wasm, waiting on it causes a "condvar wait not supported" error.
-                run_single()?;
-
-                continue;
+                (None, [step]) => {
+                    run_timed(*step, batch_run_if.1[0])?;
+                    continue;
+                }
+                (None, []) => continue,
+                _ => {}
             }
 
-            let mut result = Ok(());
+            let mut steps: alloc::vec::Vec<_> = batch
+                .1
+                .iter()
+                .zip(&batch_run_if.1)
+                .map(|(&step, &run_if)| (cost(step).map_or(0, |c| c.load(Relaxed)), step, run_if))
+                .collect();
+            steps.sort_by_key(|&(cost, ..)| cost);
+            let left = AtomicUsize::new(steps.len());
+            let waiting = Mutex::new(VecDeque::from(steps));
+            let first_error = Mutex::new(None);
+
+            let run = |step, run_if| {
+                if let Err(err) = run_timed(step, run_if) {
+                    first_error.lock().unwrap().get_or_insert(err);
+                }
+            };
+            // Takes the longest step, or the shortest one while another system of this thread waits.
+            let run_next = || {
+                let next = {
+                    let mut waiting = waiting.lock().unwrap();
+                    if DEPTH.with(Cell::get) > 0 {
+                        waiting.pop_front()
+                    } else {
+                        waiting.pop_back()
+                    }
+                };
+                let Some((_, step, run_if)) = next else {
+                    return false;
+                };
+                let _done = DoneGuard(&left);
+                run(step, run_if);
+                true
+            };
 
             self.in_place_scope(|scope| {
-                scope.spawn(|_| {
-                    use rayon::prelude::*;
+                for _ in 0..batch.1.len() {
+                    scope.spawn(|_| {
+                        run_next();
+                    });
+                }
+                if let Some((step, run_if)) = bound {
+                    run(step, run_if);
+                }
+                // Batches are short, staying awake is cheaper than being woken up.
+                while left.load(Acquire) > 0 {
+                    if !run_next() && !matches!(rayon::yield_now(), Some(rayon::Yield::Executed)) {
+                        core::hint::spin_loop();
+                    }
+                }
+            });
 
-                    result = rest
-                        .par_iter()
-                        .zip(rest_run_if)
-                        .try_for_each(|(&step, &run_if)| run_step(step, run_if));
-                });
-
-                run_single()
-            })?;
-
-            result?;
+            if let Some(err) = first_error.into_inner().unwrap() {
+                return Err(err);
+            }
         }
-
         Ok(())
     }
 

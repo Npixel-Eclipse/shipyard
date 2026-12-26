@@ -30,6 +30,9 @@ pub(crate) struct Batches {
     pub(crate) systems_run_if: Vec<Box<dyn Fn(&World) -> Result<bool, error::Run> + Send + Sync>>,
     /// The regroups `Step::Regroup` points to.
     pub(crate) regroups: Vec<RegroupStep>,
+    /// Smoothed run time of each system, indexed like the systems list. Longer systems start first.
+    #[cfg(feature = "parallel")]
+    pub(crate) costs: std::sync::OnceLock<Vec<core::sync::atomic::AtomicU32>>,
 }
 
 /// A unit of work in a workload.
