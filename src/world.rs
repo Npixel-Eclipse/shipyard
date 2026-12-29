@@ -1,5 +1,7 @@
 mod builder;
 mod run_batches;
+#[cfg(feature = "parallel")]
+mod run_graph;
 #[cfg(test)]
 mod tests;
 
@@ -21,7 +23,7 @@ use crate::memory_usage::WorldMemoryUsage;
 use crate::r#mut::SafeMut;
 use crate::reserve::BulkEntityIter;
 use crate::scheduler::info::WorkloadsInfo;
-use crate::scheduler::{AsLabel, Batches, Label, Scheduler};
+use crate::scheduler::{AsLabel, Batches, Execution, Label, Scheduler};
 use crate::sparse_set::{BulkAddEntity, TupleAddComponent, TupleDelete, TupleRemove};
 use crate::storage::{Storage, StorageId};
 use crate::system::System;
@@ -758,6 +760,44 @@ let i = world.run(sys1);
     /// - Regroup borrow failed.
     /// - User error returned by system.
     pub fn run_workload<T>(&self, label: impl AsLabel<T>) -> Result<(), error::RunWorkload> {
+        self.run_workload_with(label, None)
+    }
+    /// Runs the `name` workload another way than the one it was built for, to compare them.
+    ///
+    /// ### Panics
+    ///
+    /// - The workload was built with batches and `execution` doesn't use them.
+    #[cfg(feature = "parallel")]
+    pub fn run_workload_as<T>(
+        &self,
+        label: impl AsLabel<T>,
+        execution: Execution,
+    ) -> Result<(), error::RunWorkload> {
+        self.run_workload_with(label, Some(execution))
+    }
+    /// Returns the time spent in the systems of a workload so far when run as `execution`,
+    /// the times of systems running together add up.
+    #[cfg(feature = "parallel")]
+    pub fn workload_busy_time<T>(
+        &self,
+        label: impl AsLabel<T>,
+        execution: Execution,
+    ) -> Result<core::time::Duration, error::RunWorkload> {
+        let scheduler = self
+            .scheduler
+            .borrow()
+            .map_err(|_| error::RunWorkload::Scheduler)?;
+        let batches = scheduler.workload(&*label.as_label())?;
+
+        Ok(core::time::Duration::from_nanos(
+            batches.busy[execution as usize].load(core::sync::atomic::Ordering::Relaxed),
+        ))
+    }
+    fn run_workload_with<T>(
+        &self,
+        label: impl AsLabel<T>,
+        execution: Option<Execution>,
+    ) -> Result<(), error::RunWorkload> {
         let scheduler = self
             .scheduler
             .borrow()
@@ -766,11 +806,12 @@ let i = world.run(sys1);
         let label = label.as_label();
         let batches = scheduler.workload(&*label)?;
 
-        self.run_batches(
+        self.run_batches_as(
             &scheduler.systems,
             &scheduler.system_names,
             batches,
             &*label,
+            execution,
         )
     }
     /// Returns `true` if the world contains the `name` workload.
@@ -808,6 +849,17 @@ let i = world.run(sys1);
         batches: &Batches,
         workload_name: &dyn Label,
     ) -> Result<(), error::RunWorkload> {
+        self.run_batches_as(systems, system_names, batches, workload_name, None)
+    }
+    #[allow(clippy::type_complexity)]
+    fn run_batches_as(
+        &self,
+        systems: &[Box<dyn Fn(&World) -> Result<(), error::Run> + Send + Sync + 'static>],
+        system_names: &[Box<dyn Label>],
+        batches: &Batches,
+        workload_name: &dyn Label,
+        #[cfg_attr(not(feature = "parallel"), allow(unused))] execution: Option<Execution>,
+    ) -> Result<(), error::RunWorkload> {
         if let Some(run_if) = &batches.workload_run_if
             && !run_if
                 .run(self)
@@ -818,7 +870,13 @@ let i = world.run(sys1);
 
         #[cfg(feature = "parallel")]
         {
-            self.run_batches_parallel(systems, system_names, batches, workload_name)
+            self.run_steps_parallel(
+                systems,
+                system_names,
+                batches,
+                workload_name,
+                execution.unwrap_or(batches.execution),
+            )
         }
 
         #[cfg(not(feature = "parallel"))]

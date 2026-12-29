@@ -85,6 +85,15 @@ pub trait IntoWorkload<Views, R> {
     /// assert_eq!(world.borrow::<View<Health>>().unwrap().len(), 900);
     /// ```
     fn into_workload(self) -> Workload;
+
+    /// Same as [`into_workload`](IntoWorkload::into_workload), followed by [`Workload::without_batches`].
+    #[cfg(feature = "parallel")]
+    fn into_non_batch_workload(self) -> Workload
+    where
+        Self: Sized,
+    {
+        self.into_workload().without_batches()
+    }
 }
 
 /// Turns a collection of systems into a [`Workload`](crate::scheduler::Workload) running them one after the other.
@@ -182,6 +191,8 @@ where
                 require_before: DedupedLabels::new(),
                 require_after: DedupedLabels::new(),
                 barriers: Vec::new(),
+                execution: Default::default(),
+                ordered_reads: Vec::new(),
             }
         }
     }
@@ -224,6 +235,8 @@ macro_rules! impl_into_workload {
                     require_before: DedupedLabels::new(),
                     require_after: DedupedLabels::new(),
                     barriers: Vec::new(),
+                    execution: Default::default(),
+                    ordered_reads: Vec::new(),
                 };
 
                 $(
@@ -259,6 +272,8 @@ macro_rules! impl_into_workload {
                     require_before: DedupedLabels::new(),
                     require_after: DedupedLabels::new(),
                     barriers: Vec::new(),
+                    execution: Default::default(),
+                    ordered_reads: Vec::new(),
                 };
 
                 let mut children = vec![$(self.$index.into_workload()),+];

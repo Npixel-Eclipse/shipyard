@@ -1,4 +1,6 @@
 mod create_workload;
+#[cfg(feature = "parallel")]
+pub(crate) mod graph;
 mod prepare;
 #[cfg(test)]
 mod tests;
@@ -15,6 +17,8 @@ use crate::scheduler::system::{ExtractWorkloadRunIf, WorkloadRunIf};
 use crate::scheduler::{
     AsLabel, Batches, IntoWorkload, IntoWorkloadSystem, Label, Scheduler, WorkloadSystem,
 };
+use crate::sparse_set::SparseSet;
+use crate::storage::StorageId;
 use crate::unique::UniqueStorage;
 use crate::world::World;
 use crate::{ShipHashMap, error};
@@ -24,6 +28,20 @@ use core::any::TypeId;
 use alloc::vec;
 use alloc::vec::Vec;
 use core::any::type_name;
+
+/// How the steps of a workload are run.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Execution {
+    /// Batch by batch, splitting each one between the threads.
+    #[default]
+    Batches,
+    /// Batch by batch, the longest systems of each one first.
+    LongestFirst,
+    /// Without batches. Steps that can't run together keep the order of the batches.
+    Pinned,
+    /// Without batches. Steps that can't run together only keep their declared order.
+    Declared,
+}
 
 /// Used to create a [`Workload`].
 ///
@@ -134,6 +152,9 @@ pub struct Workload {
     pub(super) require_before: DedupedLabels,
     pub(super) require_after: DedupedLabels,
     pub(super) barriers: Vec<usize>,
+    pub(super) execution: Execution,
+    /// Storages whose readers keep their order without batches.
+    pub(super) ordered_reads: Vec<StorageId>,
 }
 
 impl Workload {
@@ -192,6 +213,8 @@ impl Workload {
             require_before: DedupedLabels::new(),
             require_after: DedupedLabels::new(),
             barriers: Vec::new(),
+            execution: Execution::default(),
+            ordered_reads: Vec::new(),
         }
     }
     /// Moves all systems of `other` into `Self`, leaving `other` empty.
@@ -448,6 +471,8 @@ impl Workload {
         let name = self.name.dyn_clone();
 
         let registered = systems.len();
+        #[cfg(feature = "parallel")]
+        let (execution, ordered_reads) = (self.execution, self.ordered_reads.clone());
 
         // We only publish the workload once every step that can fail succeeded,
         // a rejected workload doesn't show up in `workloads`, `default` or `workloads_info`.
@@ -466,6 +491,14 @@ impl Workload {
                 &all_storages.grouping,
                 &dependencies,
             );
+
+            #[cfg(feature = "parallel")]
+            if execution != Execution::Batches {
+                let graph =
+                    graph::StepGraph::new(&batches, &workload_info.batches_info, &ordered_reads);
+                batches.graph = Some(graph);
+                batches.execution = execution;
+            }
 
             for enable_tracking_fn in &tracking_to_enable {
                 (enable_tracking_fn)(&all_storages).map_err(|err| match err {
@@ -584,6 +617,33 @@ impl Workload {
         workload.batches = batches;
 
         Ok((workload, workload_info, dependencies))
+    }
+
+    /// Starts each system as soon as the ones it has to wait for are done, instead of batch by batch.
+    ///
+    /// Systems that can't run together keep the order they have with batches.\
+    /// Only the choice made on the workload added to the world counts, not the ones of nested workloads.
+    #[cfg(feature = "parallel")]
+    pub fn without_batches(mut self) -> Self {
+        self.execution = Execution::Pinned;
+
+        self
+    }
+    /// Keeps the order of the systems borrowing `T` without batches, even when they only read it.
+    ///
+    /// Useful when `T` can be changed through a shared reference.
+    #[cfg(feature = "parallel")]
+    pub fn ordered_reads<T: Component>(mut self) -> Self {
+        self.ordered_reads.push(StorageId::of::<SparseSet<T>>());
+
+        self
+    }
+    /// Same as [`ordered_reads`](Workload::ordered_reads) for a unique.
+    #[cfg(feature = "parallel")]
+    pub fn ordered_unique_reads<T: Unique>(mut self) -> Self {
+        self.ordered_reads.push(StorageId::of::<UniqueStorage<T>>());
+
+        self
     }
 
     /// Stop parallelism between systems before and after the barrier.

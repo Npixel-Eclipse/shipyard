@@ -1,4 +1,6 @@
 use crate::error;
+#[cfg(feature = "parallel")]
+use crate::scheduler::Execution;
 use crate::scheduler::{Batches, Label, RegroupStep, Step};
 use crate::world::World;
 use alloc::boxed::Box;
@@ -22,12 +24,16 @@ std::thread_local! {
 }
 
 #[cfg(feature = "parallel")]
-struct DepthGuard;
+pub(super) struct DepthGuard;
 #[cfg(feature = "parallel")]
 impl DepthGuard {
     fn enter() -> Self {
         DEPTH.with(|depth| depth.set(depth.get() + 1));
         DepthGuard
+    }
+
+    pub(super) fn depth() -> u32 {
+        DEPTH.with(Cell::get)
     }
 }
 #[cfg(feature = "parallel")]
@@ -48,18 +54,19 @@ impl Drop for DoneGuard<'_> {
 }
 
 impl World {
-    /// Runs the batches in order, the steps of a batch in parallel.
+    /// Runs the steps in parallel, in the way `execution` tells.
     ///
     /// The batch loop stays on the calling thread, even with a local pool:
     /// the calling-thread step has to run on the world's thread.
     #[cfg(feature = "parallel")]
     #[allow(clippy::type_complexity)]
-    pub(crate) fn run_batches_parallel(
+    pub(crate) fn run_steps_parallel(
         &self,
         systems: &[Box<dyn Fn(&World) -> Result<(), error::Run> + Send + Sync + 'static>],
         system_names: &[Box<dyn Label>],
         batches: &Batches,
         #[cfg_attr(not(feature = "tracing"), allow(unused))] workload_name: &dyn Label,
+        execution: Execution,
     ) -> Result<(), error::RunWorkload> {
         #[cfg(feature = "tracing")]
         let parent_span = tracing::info_span!("workload", name = ?workload_name);
@@ -95,14 +102,81 @@ impl World {
             let started = Instant::now();
             let _depth = DepthGuard::enter();
             let result = run_step(step, run_if);
+            let elapsed = started.elapsed();
+            batches.busy[execution as usize].fetch_add(elapsed.as_nanos() as u64, Relaxed);
             if let Some(cost) = cost(step) {
                 // In 1/16 µs, following recent runs slowly.
-                let now = (started.elapsed().as_nanos() / 62).min(1 << 24) as u32;
+                let now = (elapsed.as_nanos() / 62).min(1 << 24) as u32;
                 cost.store((cost.load(Relaxed) * 7 + now) / 8, Relaxed);
             }
             result
         };
 
+        match execution {
+            Execution::Batches => self.run_batches_split(batches, &run_timed),
+            Execution::LongestFirst => self.run_batches_longest_first(batches, &cost, &run_timed),
+            Execution::Pinned | Execution::Declared => {
+                self.run_graph(batches, execution, costs, &run_timed)
+            }
+        }
+    }
+
+    /// Runs the batches in order, letting rayon split each one between the threads.
+    #[cfg(feature = "parallel")]
+    fn run_batches_split(
+        &self,
+        batches: &Batches,
+        run_step: &(impl Fn(Step, usize) -> Result<(), error::RunWorkload> + Sync),
+    ) -> Result<(), error::RunWorkload> {
+        for (batch, batch_run_if) in batches.parallel.iter().zip(&batches.parallel_run_if) {
+            // The calling thread runs the batch's calling-thread step,
+            // or its first step when it doesn't have one. The workers run the rest.
+            let (single, rest, rest_run_if) = match (batch.0, batch.1.split_first()) {
+                (Some(step), _) => (Some((step, batch_run_if.0)), &*batch.1, &*batch_run_if.1),
+                (None, Some((&step, rest))) => {
+                    (Some((step, batch_run_if.1[0])), rest, &batch_run_if.1[1..])
+                }
+                (None, None) => (None, &[][..], &[][..]),
+            };
+            let run_single = || single.map_or(Ok(()), |(step, run_if)| run_step(step, run_if));
+
+            if rest.is_empty() {
+                // Without a parallel job we don't need a scope: entering one has a cost and,
+                // on wasm, waiting on it causes a "condvar wait not supported" error.
+                run_single()?;
+
+                continue;
+            }
+
+            let mut result = Ok(());
+
+            self.in_place_scope(|scope| {
+                scope.spawn(|_| {
+                    use rayon::prelude::*;
+
+                    result = rest
+                        .par_iter()
+                        .zip(rest_run_if)
+                        .try_for_each(|(&step, &run_if)| run_step(step, run_if));
+                });
+
+                run_single()
+            })?;
+
+            result?;
+        }
+
+        Ok(())
+    }
+
+    /// Runs the batches in order, the longest steps of each one first.
+    #[cfg(feature = "parallel")]
+    fn run_batches_longest_first<'c>(
+        &self,
+        batches: &Batches,
+        cost: &(impl Fn(Step) -> Option<&'c AtomicU32> + Sync),
+        run_timed: &(impl Fn(Step, usize) -> Result<(), error::RunWorkload> + Sync),
+    ) -> Result<(), error::RunWorkload> {
         for (batch, batch_run_if) in batches.parallel.iter().zip(&batches.parallel_run_if) {
             let bound = batch.0.map(|step| (step, batch_run_if.0));
 
@@ -182,7 +256,10 @@ impl World {
     /// Runs `op` on the current thread, in a scope whose spawned jobs run in the world's pool,
     /// or the global pool when the world doesn't have one.
     #[cfg(feature = "parallel")]
-    fn in_place_scope<'scope, R>(&self, op: impl FnOnce(&rayon::Scope<'scope>) -> R) -> R {
+    pub(super) fn in_place_scope<'scope, R>(
+        &self,
+        op: impl FnOnce(&rayon::Scope<'scope>) -> R,
+    ) -> R {
         match &self.thread_pool {
             Some(thread_pool) => thread_pool.in_place_scope(op),
             None => rayon::in_place_scope(op),

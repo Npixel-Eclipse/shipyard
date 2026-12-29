@@ -33,6 +33,15 @@ pub(crate) struct Batches {
     /// Smoothed run time of each system, indexed like the systems list. Longer systems start first.
     #[cfg(feature = "parallel")]
     pub(crate) costs: std::sync::OnceLock<Vec<core::sync::atomic::AtomicU32>>,
+    /// How the workload runs unless told otherwise.
+    #[cfg(feature = "parallel")]
+    pub(crate) execution: crate::scheduler::Execution,
+    /// Only for workloads that can run without batches.
+    #[cfg(feature = "parallel")]
+    pub(crate) graph: Option<crate::scheduler::graph::StepGraph>,
+    /// Nanoseconds spent in steps by each [`Execution`](crate::scheduler::Execution).
+    #[cfg(feature = "parallel")]
+    pub(crate) busy: [core::sync::atomic::AtomicU64; 4],
 }
 
 /// A unit of work in a workload.

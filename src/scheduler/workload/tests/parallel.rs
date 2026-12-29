@@ -755,7 +755,8 @@ fn longest_system_first() {
 
     on_single_worker(|| {
         let world = World::new_for_test();
-        let workload = prepare(workload, &world);
+        let mut workload = prepare(workload, &world);
+        workload.batches.execution = crate::scheduler::Execution::LongestFirst;
         assert_eq!(
             workload.batches.parallel,
             [(None, vec![System(0), System(1)])]

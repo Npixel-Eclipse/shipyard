@@ -1,5 +1,7 @@
 mod batching;
 mod conditions;
+#[cfg(feature = "parallel")]
+mod graph;
 mod info_tests;
 mod ordering;
 #[cfg(all(feature = "parallel", feature = "std"))]

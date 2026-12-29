@@ -140,6 +140,9 @@ pub(super) fn create_workload(
         name: workload_name,
         run_if: workload_run_if,
         barriers,
+        // `add_to_world` takes care of them
+        execution: _,
+        ordered_reads: _,
         // Systems were emptied by insert_systems_in_scheduler
         systems: _,
         // This workload will not be ordered with anything else
@@ -1020,7 +1023,7 @@ fn fill_batch(
 
 /// Returns why what borrows `footprint` can't run alongside what borrows `other_footprint`,
 /// `other_callable` being its callable index.
-fn check_conflict(
+pub(super) fn check_conflict(
     footprint: &[TypeInfo],
     other_callable: usize,
     other_footprint: &[TypeInfo],

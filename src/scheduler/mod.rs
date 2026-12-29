@@ -14,7 +14,9 @@ pub use into_workload_system::IntoWorkloadSystem;
 pub use label::{AsLabel, Label};
 pub use system::WorkloadSystem;
 pub use system_modificator::SystemModificator;
-pub use workload::{ScheduledWorkload, Workload};
+#[cfg(feature = "parallel")]
+pub(crate) use workload::graph;
+pub use workload::{Execution, ScheduledWorkload, Workload};
 pub use workload_modificator::WorkloadModificator;
 
 pub(crate) use batches::{Batches, RegroupStep, Step};
