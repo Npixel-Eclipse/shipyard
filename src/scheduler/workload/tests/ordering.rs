@@ -208,7 +208,7 @@ fn after_all_single_system() {
             sequential_occurrences: Vec::new(),
             workload_run_if: None,
             systems_run_if: Vec::new(),
-            regroups: Vec::new(),
+            ..Batches::default()
         }
     );
 }

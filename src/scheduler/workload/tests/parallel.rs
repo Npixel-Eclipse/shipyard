@@ -730,3 +730,116 @@ fn local_pool_workers() {
         );
     }
 }
+
+/// Runs `op` on the only worker of a pool, so the steps of a batch run one after the other
+/// in the order the runner picks them.
+fn on_single_worker<R: Send>(op: impl FnOnce() -> R + Send) -> R {
+    rayon::ThreadPoolBuilder::new()
+        .num_threads(1)
+        .build()
+        .unwrap()
+        .install(op)
+}
+
+/// Asserts that once a workload has run, the longest system of a batch starts first.
+#[test]
+fn longest_system_first() {
+    let order = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (short, long) = (order.clone(), order.clone());
+    let workload = Workload::new("")
+        .with_system(move |_: View<'_, C>| short.lock().unwrap().push("short"))
+        .with_system(move |_: View<'_, C>| {
+            long.lock().unwrap().push("long");
+            std::thread::sleep(Duration::from_millis(20));
+        });
+
+    on_single_worker(|| {
+        let world = World::new_for_test();
+        let workload = prepare(workload, &world);
+        assert_eq!(
+            workload.batches.parallel,
+            [(None, vec![System(0), System(1)])]
+        );
+
+        run(&workload, &world).unwrap();
+        order.lock().unwrap().clear();
+        run(&workload, &world).unwrap();
+    });
+
+    assert_eq!(*order.lock().unwrap(), ["long", "short"]);
+}
+
+/// Runs a batch of `failing` and two counted systems, followed by a batch with a counted system.
+/// Returns the result, and how many systems of each batch ran.
+fn run_next_to<M>(
+    world: &World,
+    failing: impl IntoWorkloadSystem<M, Result<(), error::SystemError>> + 'static,
+) -> (
+    std::thread::Result<Result<(), error::RunWorkload>>,
+    [usize; 2],
+) {
+    let counters = counters(2);
+    let (first, second, last) = (counters.clone(), counters.clone(), counters.clone());
+    let workload = Workload::new("")
+        .with_system(failing)
+        .with_system(move |_: View<'_, C>| {
+            first[0].fetch_add(1, Ordering::SeqCst);
+        })
+        .with_system(move |_: View<'_, C>| {
+            second[0].fetch_add(1, Ordering::SeqCst);
+        })
+        .with_system(move |_: ViewMut<'_, C>| {
+            last[1].fetch_add(1, Ordering::SeqCst);
+        });
+    let workload = prepare(workload, world);
+    assert_eq!(workload.batches.parallel.len(), 2);
+
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&workload, world)));
+    let ran = [0, 1].map(|index| counters[index].load(Ordering::SeqCst));
+
+    (result, ran)
+}
+
+/// Asserts that a system error is returned after the rest of its batch ran,
+/// and that the following batches don't run.
+#[test]
+fn error_stops_after_batch() {
+    fn fail(_: View<'_, C>) -> Result<(), error::SystemError> {
+        Err(error::MissingComponent {
+            id: crate::EntityId::dead(),
+            name: "",
+        }
+        .into())
+    }
+
+    let world = World::new_for_test();
+
+    for _ in 0..100 {
+        let (result, ran) = run_next_to(&world, fail);
+
+        assert!(matches!(result, Ok(Err(error::RunWorkload::Run(_)))));
+        assert_eq!(ran, [2, 0]);
+    }
+}
+
+/// Asserts that a panicking system doesn't leave the calling thread waiting: the panic reaches it,
+/// the following batches don't run, and the world can run workloads again.
+#[test]
+fn panic_reaches_caller() {
+    fn fail(_: View<'_, C>) -> Result<(), error::SystemError> {
+        // Doesn't go through the panic hook, to keep the output readable.
+        std::panic::resume_unwind(Box::new("system panic"))
+    }
+
+    let world = World::new_for_test();
+
+    for _ in 0..100 {
+        let (result, ran) = run_next_to(&world, fail);
+
+        let payload = result.err().expect("the panic didn't reach the caller");
+        assert_eq!(payload.downcast_ref(), Some(&"system panic"));
+        assert_eq!(ran[1], 0);
+    }
+
+    drop(world.borrow::<ViewMut<'_, C>>().unwrap());
+}

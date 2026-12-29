@@ -26,7 +26,7 @@ fn single_immutable() {
             sequential_occurrences: Vec::new(),
             workload_run_if: None,
             systems_run_if: Vec::new(),
-            regroups: Vec::new(),
+            ..Batches::default()
         })
     );
     assert_eq!(&scheduler.default, &label);
@@ -58,7 +58,7 @@ fn single_mutable() {
             sequential_occurrences: Vec::new(),
             workload_run_if: None,
             systems_run_if: Vec::new(),
-            regroups: Vec::new(),
+            ..Batches::default()
         })
     );
     assert_eq!(&scheduler.default, &label);
@@ -92,7 +92,7 @@ fn multiple_immutable() {
             sequential_occurrences: Vec::new(),
             workload_run_if: None,
             systems_run_if: Vec::new(),
-            regroups: Vec::new(),
+            ..Batches::default()
         })
     );
     assert_eq!(&scheduler.default, &label);
@@ -126,7 +126,7 @@ fn multiple_mutable() {
             sequential_occurrences: Vec::new(),
             workload_run_if: None,
             systems_run_if: Vec::new(),
-            regroups: Vec::new(),
+            ..Batches::default()
         })
     );
     assert_eq!(&scheduler.default, &label);
@@ -160,7 +160,7 @@ fn multiple_mixed() {
             sequential_occurrences: Vec::new(),
             workload_run_if: None,
             systems_run_if: Vec::new(),
-            regroups: Vec::new(),
+            ..Batches::default()
         })
     );
     assert_eq!(&scheduler.default, &label);
@@ -188,7 +188,7 @@ fn multiple_mixed() {
             sequential_occurrences: Vec::new(),
             workload_run_if: None,
             systems_run_if: Vec::new(),
-            regroups: Vec::new(),
+            ..Batches::default()
         })
     );
     assert_eq!(&scheduler.default, &label);
@@ -229,7 +229,7 @@ fn append_optimizes_batches() {
             sequential_occurrences: Vec::new(),
             workload_run_if: None,
             systems_run_if: Vec::new(),
-            regroups: Vec::new(),
+            ..Batches::default()
         })
     );
     assert_eq!(&scheduler.default, &label);
@@ -262,7 +262,7 @@ fn all_storages() {
             sequential_occurrences: Vec::new(),
             workload_run_if: None,
             systems_run_if: Vec::new(),
-            regroups: Vec::new(),
+            ..Batches::default()
         })
     );
     assert_eq!(&scheduler.default, &label);
@@ -289,7 +289,7 @@ fn all_storages() {
             sequential_occurrences: Vec::new(),
             workload_run_if: None,
             systems_run_if: Vec::new(),
-            regroups: Vec::new(),
+            ..Batches::default()
         })
     );
     assert_eq!(&scheduler.default, &label);
@@ -317,7 +317,7 @@ fn all_storages() {
             sequential_occurrences: Vec::new(),
             workload_run_if: None,
             systems_run_if: Vec::new(),
-            regroups: Vec::new(),
+            ..Batches::default()
         })
     );
     assert_eq!(&scheduler.default, &label);
@@ -344,7 +344,7 @@ fn all_storages() {
             sequential_occurrences: Vec::new(),
             workload_run_if: None,
             systems_run_if: Vec::new(),
-            regroups: Vec::new(),
+            ..Batches::default()
         })
     );
     assert_eq!(&scheduler.default, &label);
@@ -390,7 +390,7 @@ fn non_send() {
             sequential_occurrences: Vec::new(),
             workload_run_if: None,
             systems_run_if: Vec::new(),
-            regroups: Vec::new(),
+            ..Batches::default()
         })
     );
     assert_eq!(&scheduler.default, &label);
@@ -422,7 +422,7 @@ fn non_send() {
             sequential_occurrences: Vec::new(),
             workload_run_if: None,
             systems_run_if: Vec::new(),
-            regroups: Vec::new(),
+            ..Batches::default()
         })
     );
     assert_eq!(&scheduler.default, &label);
@@ -449,7 +449,7 @@ fn non_send() {
             sequential_occurrences: Vec::new(),
             workload_run_if: None,
             systems_run_if: Vec::new(),
-            regroups: Vec::new(),
+            ..Batches::default()
         })
     );
     assert_eq!(&scheduler.default, &label);
@@ -476,7 +476,7 @@ fn non_send() {
             sequential_occurrences: Vec::new(),
             workload_run_if: None,
             systems_run_if: Vec::new(),
-            regroups: Vec::new(),
+            ..Batches::default()
         })
     );
     assert_eq!(&scheduler.default, &label);
@@ -508,7 +508,7 @@ fn non_send() {
             sequential_occurrences: Vec::new(),
             workload_run_if: None,
             systems_run_if: Vec::new(),
-            regroups: Vec::new(),
+            ..Batches::default()
         })
     );
     assert_eq!(&scheduler.default, &label);
@@ -542,7 +542,7 @@ fn unique_and_non_unique() {
             sequential_occurrences: Vec::new(),
             workload_run_if: None,
             systems_run_if: Vec::new(),
-            regroups: Vec::new(),
+            ..Batches::default()
         })
     );
     assert_eq!(&scheduler.default, &label);
@@ -569,7 +569,7 @@ fn empty_workload() {
             sequential_occurrences: Vec::new(),
             workload_run_if: None,
             systems_run_if: Vec::new(),
-            regroups: Vec::new(),
+            ..Batches::default()
         })
     );
     assert_eq!(&scheduler.default, &label);
@@ -615,7 +615,7 @@ fn append_ensures_multiple_batches_can_be_optimized_over() {
             sequential_occurrences: Vec::new(),
             workload_run_if: None,
             systems_run_if: Vec::new(),
-            regroups: Vec::new(),
+            ..Batches::default()
         })
     );
     assert_eq!(&scheduler.default, &label);
@@ -657,7 +657,7 @@ fn non_send_distinct_storage() {
             sequential_occurrences: Vec::new(),
             workload_run_if: None,
             systems_run_if: Vec::new(),
-            regroups: Vec::new(),
+            ..Batches::default()
         })
     );
 }
