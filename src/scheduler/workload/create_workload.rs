@@ -396,6 +396,8 @@ fn insert_systems_in_scheduler(
                     require_in_workload,
                     require_before,
                     require_after,
+                    // `add_to_world` takes care of it
+                    non_batch: _,
                 },
             )| {
                 let system_index = *lookup_table.entry(type_id).or_insert_with(|| {

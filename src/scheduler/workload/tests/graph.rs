@@ -278,3 +278,64 @@ fn into_non_batch_workload_runs_everything() {
     world.add_workload(|| (write_a, read_a).into_non_batch_workload());
     world.run_default_workload().unwrap();
 }
+
+/// Asserts that only the nested workload runs without batches, between the ones around it.
+#[test]
+fn nested_workload_without_batches() {
+    for (execution, together) in [
+        (Execution::Batches, false),
+        (Execution::Pinned, true),
+        (Execution::Declared, true),
+    ] {
+        let world = World::new();
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let arrived: [Arc<AtomicUsize>; 2] = Default::default();
+        let met: [Arc<AtomicUsize>; 2] = Default::default();
+        // `first` and `third` of a part only run together without batches.
+        macro_rules! part {
+            ($index: literal, $wait: expr) => {{
+                let (index, wait) = ($index, $wait);
+                let job = |step: usize| {
+                    let (log, arrived, met) =
+                        (log.clone(), arrived[index].clone(), met[index].clone());
+                    move || {
+                        if step != 1 {
+                            let limit = Duration::from_millis(if wait { 5000 } else { 50 });
+                            met.fetch_add(meet(&arrived, 2, limit) as usize, Ordering::SeqCst);
+                        }
+                        log.lock().unwrap().push(index);
+                    }
+                };
+                let (first, second, third) = (job(0), job(1), job(2));
+                Workload::new(if index == 0 { "outer" } else { "inner" })
+                    .with_system(move |_: ViewMut<'_, A>| first())
+                    .with_system(move |_: ViewMut<'_, B>| second())
+                    .with_system(move |_: ViewMut<'_, B>, _: View<'_, C>| third())
+            }};
+        }
+        let outer = part!(0, false);
+        let inner = part!(1, together).without_batches();
+        let last = log.clone();
+        (outer, inner, move || last.lock().unwrap().push(2))
+            .into_sequential_workload()
+            .rename("w")
+            .add_to_world(&world)
+            .unwrap();
+        world.run_workload_as("w", execution).unwrap();
+        assert_eq!(*log.lock().unwrap(), [0, 0, 0, 1, 1, 1, 2], "{execution:?}");
+        let met = met.map(|met| met.load(Ordering::SeqCst) == 2);
+        assert_eq!(met, [false, together], "{execution:?}");
+    }
+}
+
+/// Asserts that a nested workload without batches has to be ordered with the systems around it.
+#[test]
+fn mixed_batch_is_an_error() {
+    let world = World::new();
+    let err = Workload::new("w")
+        .with_system(|_: ViewMut<'_, A>| {})
+        .with_workload((|_: ViewMut<'_, B>| {}).into_non_batch_workload())
+        .add_to_world(&world)
+        .unwrap_err();
+    assert!(matches!(err, error::AddWorkload::MixedBatch(systems) if systems.len() == 2));
+}

@@ -221,7 +221,8 @@ impl Workload {
     /// This allows us to collect systems in different builders before joining them together.
     ///
     /// `other`'s barriers move along with its systems.\
-    /// Its conditions, tags and ordering requirements stay in `other`, [`merge`](Workload::merge) applies them to its systems first.
+    /// Its conditions, tags, ordering requirements and [`without_batches`](Workload::without_batches) stay in `other`,
+    /// [`merge`](Workload::merge) applies them to its systems first.
     pub fn append(mut self, other: &mut Self) -> Self {
         // Barriers are positions in the systems list, `other`'s ones now start after our systems.
         let systems_len = self.systems.len();
@@ -237,6 +238,7 @@ impl Workload {
         }
 
         self.systems.append(&mut other.systems);
+        self.ordered_reads.append(&mut other.ordered_reads);
 
         self
     }
@@ -270,6 +272,8 @@ impl Workload {
                     .extend(workload_run_if.tracking_to_enable.iter().copied());
             }
 
+            system.non_batch |= self.execution != Execution::Batches;
+
             system.tags.extend(self.tags.iter().cloned());
 
             system.before_all.extend(self.before_all.iter().cloned());
@@ -282,6 +286,7 @@ impl Workload {
                 .extend(self.require_after.iter().cloned());
         }
 
+        self.execution = Execution::Batches;
         self.run_if = None;
         self.tags.clear();
         self.before_all.clear();
@@ -472,7 +477,14 @@ impl Workload {
 
         let registered = systems.len();
         #[cfg(feature = "parallel")]
-        let (execution, ordered_reads) = (self.execution, self.ordered_reads.clone());
+        let ordered_reads = self.ordered_reads.clone();
+        // By occurrence, the position in this list.
+        #[cfg(feature = "parallel")]
+        let non_batch: Vec<bool> = self
+            .systems
+            .iter()
+            .map(|system| system.non_batch || self.execution != Execution::Batches)
+            .collect();
 
         // We only publish the workload once every step that can fail succeeded,
         // a rejected workload doesn't show up in `workloads`, `default` or `workloads_info`.
@@ -493,11 +505,14 @@ impl Workload {
             );
 
             #[cfg(feature = "parallel")]
-            if execution != Execution::Batches {
-                let graph =
-                    graph::StepGraph::new(&batches, &workload_info.batches_info, &ordered_reads);
-                batches.graph = Some(graph);
-                batches.execution = execution;
+            if non_batch.contains(&true) {
+                batches.graphs = graph::StepGraph::split(
+                    &batches,
+                    &workload_info.batches_info,
+                    &non_batch,
+                    &ordered_reads,
+                )?;
+                batches.execution = Execution::Pinned;
             }
 
             for enable_tracking_fn in &tracking_to_enable {
@@ -621,8 +636,12 @@ impl Workload {
 
     /// Starts each system as soon as the ones it has to wait for are done, instead of batch by batch.
     ///
-    /// Systems that can't run together keep the order they have with batches.\
-    /// Only the choice made on the workload added to the world counts, not the ones of nested workloads.
+    /// Systems that can't run together keep the order they have with batches.
+    ///
+    /// When this workload is nested in another one, only its systems run this way, the other ones still run in batches.\
+    /// They have to be ordered with all the systems running in batches, like
+    /// [`into_sequential_workload`](crate::IntoSequentialWorkload::into_sequential_workload) does.
+    /// [`AddWorkload::MixedBatch`](error::AddWorkload::MixedBatch) is returned when they share a batch.
     #[cfg(feature = "parallel")]
     pub fn without_batches(mut self) -> Self {
         self.execution = Execution::Pinned;
@@ -631,7 +650,8 @@ impl Workload {
     }
     /// Keeps the order of the systems borrowing `T` without batches, even when they only read it.
     ///
-    /// Useful when `T` can be changed through a shared reference.
+    /// Useful when `T` can be changed through a shared reference.\
+    /// It applies to all the systems running without batches in the workload added to the world.
     #[cfg(feature = "parallel")]
     pub fn ordered_reads<T: Component>(mut self) -> Self {
         self.ordered_reads.push(StorageId::of::<SparseSet<T>>());

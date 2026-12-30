@@ -69,6 +69,8 @@ pub struct WorkloadSystem {
     pub require_before: DedupedLabels,
     #[allow(missing_docs)]
     pub require_after: DedupedLabels,
+    /// Set by [`Workload::without_batches`].
+    pub non_batch: bool,
 }
 
 impl Extend<WorkloadSystem> for Workload {

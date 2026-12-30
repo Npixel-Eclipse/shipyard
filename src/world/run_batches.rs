@@ -7,6 +7,8 @@ use alloc::boxed::Box;
 #[cfg(feature = "parallel")]
 use alloc::collections::VecDeque;
 #[cfg(feature = "parallel")]
+use core::ops::Range;
+#[cfg(feature = "parallel")]
 use core::{
     cell::Cell,
     sync::atomic::{
@@ -113,22 +115,38 @@ impl World {
         };
 
         match execution {
-            Execution::Batches => self.run_batches_split(batches, &run_timed),
+            Execution::Batches => {
+                self.run_batches_split(batches, 0..batches.parallel.len(), &run_timed)
+            }
             Execution::LongestFirst => self.run_batches_longest_first(batches, &cost, &run_timed),
             Execution::Pinned | Execution::Declared => {
-                self.run_graph(batches, execution, costs, &run_timed)
+                assert!(
+                    !batches.graphs.is_empty(),
+                    "the workload wasn't built to run without batches"
+                );
+                let mut done = 0;
+                for graph in &batches.graphs {
+                    self.run_batches_split(batches, done..graph.range.start, &run_timed)?;
+                    self.run_graph(graph, execution, costs, &run_timed)?;
+                    done = graph.range.end;
+                }
+                self.run_batches_split(batches, done..batches.parallel.len(), &run_timed)
             }
         }
     }
 
-    /// Runs the batches in order, letting rayon split each one between the threads.
+    /// Runs the batches of `range` in order, letting rayon split each one between the threads.
     #[cfg(feature = "parallel")]
     fn run_batches_split(
         &self,
         batches: &Batches,
+        range: Range<usize>,
         run_step: &(impl Fn(Step, usize) -> Result<(), error::RunWorkload> + Sync),
     ) -> Result<(), error::RunWorkload> {
-        for (batch, batch_run_if) in batches.parallel.iter().zip(&batches.parallel_run_if) {
+        for (batch, batch_run_if) in batches.parallel[range.clone()]
+            .iter()
+            .zip(&batches.parallel_run_if[range])
+        {
             // The calling thread runs the batch's calling-thread step,
             // or its first step when it doesn't have one. The workers run the rest.
             let (single, rest, rest_run_if) = match (batch.0, batch.1.split_first()) {

@@ -1,20 +1,26 @@
 //! Runs a workload without batches: a step starts once the steps it waits for are done.
 //!
+//! It can also be done for a part of the workload, the other batches run one after the other around it.
+//!
 //! The batches are still planned, they give the order of the steps.
 //! Two steps keep that order when one was declared after the other. Other steps that can't run
 //! together either keep it too ([`Execution::Pinned`](crate::scheduler::Execution)) or only stay apart ([`Execution::Declared`](crate::scheduler::Execution)).
 
 use super::create_workload::{check_conflict, is_thread_bound};
 use crate::ShipHashMap;
+use crate::error;
 use crate::scheduler::info::{BatchInfo, OccurrenceRef, Predecessor, TypeInfo};
 use crate::scheduler::{Batches, Step};
 use crate::storage::StorageId;
 use alloc::vec;
 use alloc::vec::Vec;
+use core::ops::Range;
 use core::sync::atomic::{AtomicU32, AtomicUsize};
 
-/// The steps of a workload and what each one waits for.
+/// Steps of consecutive batches and what each one waits for.
 pub(crate) struct StepGraph {
+    /// The batches these steps come from.
+    pub(crate) range: Range<usize>,
     /// In the order of the batches, edges always point forward.
     pub(crate) nodes: Vec<GraphNode>,
     pub(crate) declared: Edges,
@@ -59,10 +65,54 @@ pub(crate) fn overlap(a: &[u64], b: &[u64]) -> bool {
 }
 
 impl StepGraph {
-    /// `ordered_reads` are the storages whose readers keep their order too when pinned.
-    pub(super) fn new(
+    /// Makes a graph for each run of batches whose systems are all `non_batch`, indexed by occurrence.
+    pub(super) fn split(
         batches: &Batches,
         batches_info: &[BatchInfo],
+        non_batch: &[bool],
+        ordered_reads: &[StorageId],
+    ) -> Result<Vec<StepGraph>, error::AddWorkload> {
+        let mut ranges: Vec<Range<usize>> = Vec::new();
+        for (batch, info) in batches_info.iter().enumerate() {
+            let count = info.systems().count();
+            let free = info
+                .systems()
+                .filter(|system| non_batch[system.occurrence.id])
+                .count();
+            if free == 0 {
+                continue;
+            }
+            if free != count {
+                return Err(error::AddWorkload::MixedBatch(
+                    info.systems()
+                        .map(|system| alloc::format!("{:?}", system.name))
+                        .collect(),
+                ));
+            }
+            // Batches of regroups between two parts belong to them.
+            match ranges.last_mut() {
+                Some(last)
+                    if batches_info[last.end..batch]
+                        .iter()
+                        .all(|info| info.systems().next().is_none()) =>
+                {
+                    last.end = batch + 1;
+                }
+                _ => ranges.push(batch..batch + 1),
+            }
+        }
+
+        Ok(ranges
+            .into_iter()
+            .map(|range| StepGraph::new(batches, batches_info, range, ordered_reads))
+            .collect())
+    }
+
+    /// `ordered_reads` are the storages whose readers keep their order too when pinned.
+    fn new(
+        batches: &Batches,
+        batches_info: &[BatchInfo],
+        range: Range<usize>,
         ordered_reads: &[StorageId],
     ) -> StepGraph {
         // What each step borrows and waits for.
@@ -89,8 +139,12 @@ impl StepGraph {
             .iter()
             .zip(&batches.parallel_run_if)
             .zip(&batches.parallel_occurrences);
-        for (batch, ((single, others), (single_run_if, run_ifs))) in
-            batches.clone().map(|(steps, _)| steps).enumerate()
+        for (batch, ((single, others), (single_run_if, run_ifs))) in batches
+            .clone()
+            .map(|(steps, _)| steps)
+            .enumerate()
+            .skip(range.start)
+            .take(range.len())
         {
             let (_, (single_occurrence, occurrences)) = batches.clone().nth(batch).unwrap();
             let steps = single
@@ -129,7 +183,10 @@ impl StepGraph {
                     OccurrenceRef::System(id) => (true, id),
                     OccurrenceRef::Regroup(id) => (false, id),
                 };
-                let before = indexes[&key];
+                // Batches before this part are done when it starts.
+                let Some(&before) = indexes.get(&key) else {
+                    continue;
+                };
                 assert!(
                     before < node,
                     "a step is planned after the ones it waits for"
@@ -162,6 +219,7 @@ impl StepGraph {
         }
 
         StepGraph {
+            range,
             nodes,
             declared: Edges::new(&declared),
             pinned: Edges::new(&pinned),

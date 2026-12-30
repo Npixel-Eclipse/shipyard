@@ -74,6 +74,7 @@ where
             require_in_workload: DedupedLabels::new(),
             require_before: DedupedLabels::new(),
             require_after: DedupedLabels::new(),
+            non_batch: false,
         })
     }
     fn label(&self) -> Box<dyn Label> {
@@ -190,6 +191,7 @@ macro_rules! impl_into_workload_system {
                     require_in_workload: DedupedLabels::new(),
                     require_before: DedupedLabels::new(),
                     require_after: DedupedLabels::new(),
+                    non_batch: false,
                 })
             }
             fn label(&self) -> Box<dyn Label> {

@@ -350,6 +350,8 @@ pub enum AddWorkload {
     MissingBefore(Box<dyn Label>, Vec<Box<dyn Label>>),
     /// A system declared some requirements that are not met.
     MissingAfter(Box<dyn Label>, Vec<Box<dyn Label>>),
+    /// Systems running without batches share a batch with systems that need them.
+    MixedBatch(Vec<alloc::string::String>),
     #[allow(missing_docs)]
     TrackingAllStoragesBorrow,
     #[allow(missing_docs)]
@@ -416,6 +418,10 @@ impl Debug for AddWorkload {
             AddWorkload::MissingAfter(system_name, missing_after) => f.write_fmt(format_args!(
                 "System({:?}) is missing systems after: {:?}",
                 system_name, missing_after
+            )),
+            AddWorkload::MixedBatch(systems) => f.write_fmt(format_args!(
+                "Systems running without batches share a batch with other systems, order them: {:?}",
+                systems
             )),
             AddWorkload::TrackingAllStoragesBorrow => f.write_str(
                 "Cannot immutably borrow AllStorages while it's already mutably borrowed.",

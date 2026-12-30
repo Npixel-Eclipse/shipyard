@@ -1,7 +1,7 @@
 use super::run_batches::DepthGuard;
 use crate::error;
 use crate::scheduler::graph::{Edges, StepGraph, overlap, set, unset};
-use crate::scheduler::{Batches, Execution, Step};
+use crate::scheduler::{Execution, Step};
 use crate::world::World;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -283,18 +283,14 @@ fn update_ranks(graph: &StepGraph, edges: &Edges, cost: impl Fn(Step) -> u32) {
 }
 
 impl World {
-    /// Runs the steps without batches, each one as soon as it can start.
+    /// Runs the steps of `graph` without batches, each one as soon as it can start.
     pub(super) fn run_graph(
         &self,
-        batches: &Batches,
+        graph: &StepGraph,
         execution: Execution,
         costs: &[AtomicU32],
         run: &(impl Fn(Step, usize) -> Result<(), error::RunWorkload> + Sync),
     ) -> Result<(), error::RunWorkload> {
-        let graph = batches
-            .graph
-            .as_ref()
-            .expect("the workload wasn't built to run without batches");
         let declared = execution == Execution::Declared;
         let edges = if declared {
             &graph.declared
