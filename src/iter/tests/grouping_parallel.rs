@@ -377,6 +377,45 @@ fn min_piece() {
     });
 }
 
+/// Asserts that `with_min_len` replaces the default minimum of 32 candidates per piece,
+/// for traversals that can reject and for exact ones, with and without ids.
+#[test]
+fn with_min_len() {
+    /// Returns the number of items of each piece, in traversal order.
+    fn pieces<I: ParallelIterator>(iter: I) -> Vec<usize> {
+        iter.fold(|| 0, |len, _| len + 1).collect()
+    }
+
+    let mut checked = World::new_for_test();
+    let mut exact = World::builder_for_test().with_group::<(A, B)>().build();
+    for i in 0..20 {
+        checked.add_entity((A(i), B(i)));
+        exact.add_entity((A(i), B(i)));
+    }
+    exact.regroup();
+    let pool = ThreadPoolBuilder::new().num_threads(4).build().unwrap();
+
+    for (world, opt_len) in [(&checked, None), (&exact, Some(20))] {
+        let (a, b) = world.borrow::<(View<'_, A>, View<'_, B>)>().unwrap();
+        assert_eq!((&a, &b).par_iter().with_min_len(1).opt_len(), opt_len);
+
+        pool.install(|| {
+            assert_eq!(pieces((&a, &b).par_iter()), [20]);
+            assert_eq!(pieces((&a, &b).par_iter().with_min_len(10)), [10, 10]);
+            assert_eq!(
+                pieces((&a, &b).par_iter().with_min_len(10).with_id()),
+                [10, 10]
+            );
+            assert_eq!(pieces((&a, &b).par_iter().with_min_len(usize::MAX)), [20]);
+
+            // Rayon splits at least until there are as many pieces as threads.
+            let single = pieces((&a, &b).par_iter().with_min_len(1));
+            assert!(single.len() >= 4, "{single:?}");
+            assert_eq!(single.iter().sum::<usize>(), 20);
+        });
+    }
+}
+
 /// Asserts that a folder getting full inside a segment longer than a chunk stops at the end
 /// of that chunk, and that one never full receives every item.
 #[test]
@@ -458,11 +497,11 @@ fn opt_len_follow_ups() {
     let iter = (&a, &b).iter();
     // The current aligned segment is exact, but later checked segments can reject.
     assert_eq!(iter.cursor.len(), 20);
-    assert_eq!(ParShiperator(iter).opt_len(), None);
+    assert_eq!(ParShiperator::new(iter).opt_len(), None);
     let mut last = late_iter(&a, &b);
     assert_eq!(last.by_ref().take(4).count(), 4);
     assert!(!last.schedule.as_ref().unwrap().has_follow_ups());
-    assert_eq!(ParShiperator(last).with_id().opt_len(), None);
+    assert_eq!(ParShiperator::new(last).with_id().opt_len(), None);
 }
 
 fn aligned_world() -> World {
@@ -627,7 +666,7 @@ fn bridge_panic() {
     let (world, _) = coverage_world();
     let (a, b) = world.borrow::<(View<'_, A>, View<'_, B>)>().unwrap();
     let iter = (&a, &b).par_iter();
-    let plan = iter.0.schedule.as_ref().unwrap().downgrade();
+    let plan = iter.shiper.schedule.as_ref().unwrap().downgrade();
     let pool = ThreadPoolBuilder::new().num_threads(4).build().unwrap();
     let guard_drops = AtomicUsize::new(0);
 
@@ -657,7 +696,7 @@ fn bridge_fold_panic() {
     let (world, _) = coverage_world();
     let (a, b) = world.borrow::<(View<'_, A>, View<'_, B>)>().unwrap();
     let iter = (&a, &b).par_iter();
-    let plan = iter.0.schedule.as_ref().unwrap().downgrade();
+    let plan = iter.shiper.schedule.as_ref().unwrap().downgrade();
     let pool = ThreadPoolBuilder::new().num_threads(4).build().unwrap();
     let created = AtomicUsize::new(0);
     let dropped = AtomicUsize::new(0);
@@ -763,7 +802,7 @@ fn trust_mutable() {
         .borrow::<(ViewMut<'_, A>, ViewMut<'_, B>, ViewMut<'_, C>)>()
         .unwrap();
     c.groups.ranges[0].trust = 2;
-    let iter = ParShiperator(grouped((&mut a, &mut b, &mut c).into_shiperator()));
+    let iter = ParShiperator::new(grouped((&mut a, &mut b, &mut c).into_shiperator()));
     assert_eq!(iter.opt_len(), None);
 
     let pool = ThreadPoolBuilder::new().num_threads(4).build().unwrap();

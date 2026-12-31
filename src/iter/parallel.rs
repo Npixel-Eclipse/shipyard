@@ -37,7 +37,11 @@ pub(super) fn min_piece_len(candidates: Option<usize>) -> usize {
 }
 
 #[allow(missing_docs)]
-pub struct ParShiperator<S>(pub(crate) Shiper<S>);
+pub struct ParShiperator<S> {
+    pub(super) shiper: Shiper<S>,
+    /// Chosen by the caller, we use [`min_piece_len`] otherwise.
+    min_len: Option<usize>,
+}
 
 /// A piece of an unindexed parallel traversal, it stops splitting once it's small enough.
 pub(super) struct Piece<P> {
@@ -70,7 +74,7 @@ impl<P: UnindexedProducer + Iterator + CandidateProducer> UnindexedProducer for 
         let too_small = self
             .producer
             .candidate_work()
-            .is_some_and(|candidates| candidates < 2 * self.min_len);
+            .is_some_and(|candidates| candidates / 2 < self.min_len);
         if too_small {
             return (self, None);
         }
@@ -148,9 +152,59 @@ impl<S: Shiperator> Shiper<S> {
 }
 
 impl<S> ParShiperator<S> {
+    #[inline]
+    pub(crate) fn new(shiper: Shiper<S>) -> Self {
+        ParShiperator {
+            shiper,
+            min_len: None,
+        }
+    }
+
+    /// Sets the minimum number of candidates each piece keeps when the traversal is split
+    /// between threads.
+    ///
+    /// By default we split into a few pieces per thread at most and keep at least 32 candidates
+    /// per piece, which suits light work. `min` replaces both limits.
+    /// When each entity takes long to process, a smaller minimum lets a few entities spread over
+    /// every thread. It's the same trade-off as Rayon's
+    /// [`with_min_len`](rayon::iter::IndexedParallelIterator::with_min_len).
+    ///
+    /// Candidates are counted before filtering, so a piece may yield fewer items than `min`.
+    ///
+    /// ### Example
+    /// ```
+    /// use rayon::iter::ParallelIterator;
+    /// use shipyard::{Component, IntoIter, ViewMut, World};
+    ///
+    /// #[derive(Component)]
+    /// struct Path(Vec<u32>);
+    ///
+    /// let mut world = World::new();
+    /// world.bulk_add_entity((0..20).map(|_| Path(Vec::new())));
+    ///
+    /// world.run(|mut paths: ViewMut<Path>| {
+    ///     (&mut paths).par_iter().with_min_len(1).for_each(|path| {
+    ///         path.0.push(0); // slow path finding
+    ///     });
+    /// });
+    /// ```
+    #[must_use]
+    pub fn with_min_len(mut self, min: usize) -> Self {
+        self.min_len = Some(min);
+        self
+    }
+
     /// Returns the [`EntityId`] alongside the component(s).
     pub fn with_id(self) -> WithId<Self> {
         WithId(self)
+    }
+}
+
+impl<S: Shiperator + Clone> ParShiperator<S> {
+    #[inline]
+    fn min_len(&self) -> usize {
+        self.min_len
+            .unwrap_or_else(|| min_piece_len(self.shiper.candidate_work()))
     }
 }
 
@@ -308,9 +362,8 @@ where
     where
         C: UnindexedConsumer<Self::Item>,
     {
-        let WithId(ParShiperator(producer)) = self;
-        let min_len = min_piece_len(producer.candidate_work());
-        let producer = WithId(producer);
+        let min_len = self.0.min_len();
+        let producer = WithId(self.0.shiper);
 
         // This has to match `opt_len`, see `ParShiperator::drive_unindexed`.
         match producer.0.exact_len() {
@@ -323,7 +376,7 @@ where
 
     #[inline]
     fn opt_len(&self) -> Option<usize> {
-        (self.0).0.exact_len()
+        self.0.shiper.exact_len()
     }
 }
 
@@ -338,8 +391,8 @@ where
     where
         C: UnindexedConsumer<Self::Item>,
     {
-        let producer = self.0;
-        let min_len = min_piece_len(producer.candidate_work());
+        let min_len = self.min_len();
+        let producer = self.shiper;
 
         // Once `opt_len` reports a length, consumers like `collect`'s may only be split with their
         // indexed methods. Both use `exact_len` on the same state so they always agree.
@@ -353,6 +406,6 @@ where
 
     #[inline]
     fn opt_len(&self) -> Option<usize> {
-        self.0.exact_len()
+        self.shiper.exact_len()
     }
 }
